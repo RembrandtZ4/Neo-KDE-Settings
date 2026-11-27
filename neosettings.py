@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QObject, QRectF, QSize, QStorageInfo, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QLocale, QObject, QRectF, QSettings, QSize, QStorageInfo, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImageReader, QPainter,
                            QPainterPath, QPalette, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -686,6 +686,18 @@ def plasma_wallpapers():
             if r and r != current and r not in recent:
                 recent.append(r)
     return current, recent
+
+
+def set_lockscreen_wallpaper(path):
+    """Hintergrund des Sperrbildschirms setzen (kscreenlockerrc, eigener Eintrag – unabhängig vom Desktop)."""
+    if not path:
+        return False
+    url = QUrl.fromLocalFile(path).toString()
+    groups = ["Greeter", "Wallpaper", "org.kde.image", "General"]
+    ok = kwrite("kscreenlockerrc", ["Greeter"], "WallpaperPlugin", "org.kde.image")
+    ok = kwrite("kscreenlockerrc", groups, "Image", url) and ok
+    kwrite("kscreenlockerrc", groups, "PreviewImage", url)
+    return ok
 
 
 def current_wallpaper():
@@ -1399,6 +1411,16 @@ class PersonalizationPage(CategoryPage):
                       L("Ein Bild auswählen oder eigenes suchen", "Choose a picture or browse your own"), browse))
         self.add(self.wall_list)
         self.wall_list.hide()
+        self.prefs = QSettings(APP_ID, APP_ID)
+        sync = self.prefs.value("syncLockscreen", True, bool)
+
+        def set_sync(on):
+            self.prefs.setValue("syncLockscreen", on)
+            if on:
+                set_lockscreen_wallpaper(current_wallpaper())
+        self.add(Card("system-lock-screen", L("Sperrbildschirm: gleiches Bild wie Desktop", "Lock screen: same picture as desktop"),
+                      L("Wenn du hier ein Hintergrundbild wählst, bekommt der Sperrbildschirm es automatisch mit",
+                        "When you pick a background here, the lock screen gets it too"), toggle(sync, set_sync)))
         QTimer.singleShot(50, self.fill_wallpapers)
 
         # Farben
@@ -1541,6 +1563,8 @@ class PersonalizationPage(CategoryPage):
             QMessageBox.warning(self, WINDOW_TITLE, "plasma-apply-wallpaperimage " + L("nicht gefunden.", "not found."))
             return
         self.apply([tool, path])
+        if QSettings(APP_ID, APP_ID).value("syncLockscreen", True, bool):
+            set_lockscreen_wallpaper(path)
         for i in range(self.wall_list.count()):
             it = self.wall_list.item(i)
             it.setSelected(it.data(Qt.UserRole) == path)
