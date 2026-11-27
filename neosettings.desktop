@@ -1,0 +1,28 @@
+[Desktop Entry]
+Type=Application
+Name=Neo Settings
+Name[de]=Neo Einstellungen
+GenericName=Settings
+GenericName[de]=Einstellungen
+Comment=Windows 11 style settings for KDE Plasma
+Comment[de]=Einstellungen im Stil von Windows 11 für KDE Plasma
+Exec=neosettings %u
+Icon=neosettings
+Terminal=false
+Categories=Qt;KDE;Settings;System;
+Keywords=settings;preferences;control panel;system settings;Einstellungen;Systemsteuerung;Systemeinstellungen;
+StartupWMClass=neosettings
+Actions=update;display;personalization;
+
+[Desktop Action update]
+Name=Updates
+Exec=neosettings update
+
+[Desktop Action display]
+Name=System
+Exec=neosettings system
+
+[Desktop Action personalization]
+Name=Personalization
+Name[de]=Personalisierung
+Exec=neosettings personalization

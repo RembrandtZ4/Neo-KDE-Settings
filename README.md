@@ -1,0 +1,61 @@
+# Neo Settings
+
+A settings app for KDE Plasma that looks and works like the Windows 11 Settings – in the Neo11 look, matching [Neo Explorer](https://github.com/RembrandtZ4/Neo-Explorer), [Neo11Menu](https://github.com/RembrandtZ4/Neo11Menu) and [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons).
+
+Written in Python with PySide6 (Qt 6). **German and English** – follows the system language.
+
+## Features (1.0)
+
+- Windows 11 layout: account at the top, search box, categories on the left, cards on the right, home page with recommended settings and storage
+- **All settings in one place**: every installed KDE settings module is sorted into the matching Windows category (System, Bluetooth & devices, Network & internet, Personalization, Apps, Accounts, Time & language, Gaming, Accessibility, Privacy & security) and opens with one click; *All settings* lists every module, the search finds them all
+- Built-in pages:
+  - **System** – resolution, refresh rate and scale (with Windows-style 15 s “Keep changes?”), sound output/input and volume, storage, device specifications
+  - **Bluetooth** – on/off, paired devices with battery level, connect/disconnect/remove, add device
+  - **Network** – Ethernet/Wi-Fi status with IP, Wi-Fi on/off, available networks and connect, VPN/WireGuard toggles
+  - **Personalization** – wallpaper gallery and browse, color scheme, accent color, global theme, Plasma style, icons, cursors
+  - **Updates** – like Windows Update: check repositories (checkupdates) and AUR (paru/yay), important updates highlighted, install all in a terminal, update history
+  - **Gaming** – graphics card and driver, NVIDIA settings, Steam
+- Start on a page: `neosettings update`, `neosettings system`, … or open a KDE module directly: `neosettings kcm_mouse`
+
+## Install (Arch / CachyOS)
+
+```
+git clone https://github.com/RembrandtZ4/Neo-KDE-Settings.git
+cd Neo-KDE-Settings
+./install.sh
+```
+
+Update: `cd ~/Neo-KDE-Settings && git pull && ./install.sh` · Remove: `sudo pacman -R neo-settings`
+
+---
+
+# Neo Einstellungen (Deutsch)
+
+Eine Einstellungs-App für KDE Plasma, die aussieht und sich bedient wie die Einstellungen von Windows 11 – im Neo11-Look. **Deutsch und Englisch**, je nach Systemsprache.
+
+## Funktionen (1.0)
+
+- Windows-11-Aufbau: Konto oben, Suchfeld, Kategorien links, Karten rechts, Startseite mit empfohlenen Einstellungen und Speicher
+- **Alle Einstellungen an einem Ort**: Jedes installierte KDE-Einstellungsmodul wird in die passende Windows-Kategorie einsortiert und öffnet sich per Klick; „Alle Einstellungen“ listet jedes Modul, die Suche findet alles
+- Eigene Seiten:
+  - **System** – Auflösung, Bildwiederholrate und Skalierung (mit „Änderungen beibehalten?“ wie unter Windows), Soundausgabe/-eingabe und Lautstärke, Speicher, Gerätespezifikationen
+  - **Bluetooth** – ein/aus, gekoppelte Geräte mit Akkustand, verbinden/trennen/entfernen, Gerät hinzufügen
+  - **Netzwerk** – Ethernet/WLAN mit IP, WLAN ein/aus, verfügbare Netzwerke verbinden, VPN/WireGuard-Schalter
+  - **Personalisierung** – Hintergrundbilder, Farbschema, Akzentfarbe, Globales Design, Plasma-Stil, Symbole, Mauszeiger
+  - **Updates** – wie Windows Update: Paketquellen (checkupdates) und AUR (paru/yay) prüfen, wichtige Updates hervorgehoben, alles im Terminal installieren, Updateverlauf
+  - **Gaming** – Grafikkarte und Treiber, NVIDIA-Einstellungen, Steam
+- Direkt auf einer Seite starten: `neosettings update`, `neosettings system` … oder ein KDE-Modul öffnen: `neosettings kcm_mouse`
+
+## Installieren
+
+```
+git clone https://github.com/RembrandtZ4/Neo-KDE-Settings.git
+cd Neo-KDE-Settings
+./install.sh
+```
+
+Aktualisieren: `cd ~/Neo-KDE-Settings && git pull && ./install.sh` · Entfernen: `sudo pacman -R neo-settings`
+
+## Lizenz
+
+GPL-3.0-or-later © 2026 RembrandtZ4
