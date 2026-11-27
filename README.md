@@ -4,7 +4,9 @@ A settings app for KDE Plasma that looks and works like the Windows 11 Settings 
 
 Written in Python with PySide6 (Qt 6). **German and English** – follows the system language.
 
-## Features (1.0)
+## Features (1.1)
+
+- **Expandable cards like Windows 11** – settings open right inside the app: mouse & touchpad (speed, acceleration, scrolling, left-handed), keyboard (Num Lock at startup, key repeat), night light, notifications (do not disturb …), power & sleep incl. power mode, default apps, startup apps, date/time zone, animations & transparency, magnifier, pointer size, screen lock, file search, sign-in options
 
 - Windows 11 layout: account at the top, search box, categories on the left, cards on the right, home page with recommended settings and storage
 - **All settings in one place**: every installed KDE settings module is sorted into the matching Windows category (System, Bluetooth & devices, Network & internet, Personalization, Apps, Accounts, Time & language, Gaming, Accessibility, Privacy & security) and opens with one click; *All settings* lists every module, the search finds them all
@@ -33,7 +35,9 @@ Update: `cd ~/Neo-KDE-Settings && git pull && ./install.sh` · Remove: `sudo pac
 
 Eine Einstellungs-App für KDE Plasma, die aussieht und sich bedient wie die Einstellungen von Windows 11 – im Neo11-Look. **Deutsch und Englisch**, je nach Systemsprache.
 
-## Funktionen (1.0)
+## Funktionen (1.1)
+
+- **Aufklappbare Karten wie in Windows 11** – Einstellungen direkt in der App: Maus & Touchpad (Geschwindigkeit, Beschleunigung, Scrollen, Linkshänder), Tastatur (NumLock beim Start, Wiederholung), Nachtlicht, Benachrichtigungen (Nicht stören …), Energie & Standby inkl. Energiemodus, Standard-Apps, Autostart, Datum/Zeitzone, Animationen & Transparenz, Bildschirmlupe, Zeigergröße, Bildschirmsperre, Dateisuche, Anmeldeoptionen
 
 - Windows-11-Aufbau: Konto oben, Suchfeld, Kategorien links, Karten rechts, Startseite mit empfohlenen Einstellungen und Speicher
 - **Alle Einstellungen an einem Ort**: Jedes installierte KDE-Einstellungsmodul wird in die passende Windows-Kategorie einsortiert und öffnet sich per Klick; „Alle Einstellungen“ listet jedes Modul, die Suche findet alles

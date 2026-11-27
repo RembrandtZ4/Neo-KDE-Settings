@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -333,6 +333,10 @@ QLabel#sub { font-size: 9pt; }
 QLabel#big { font-size: 15pt; font-weight: 600; }
 QFrame#card { background: %(card)s; border: 1px solid %(border)s; border-radius: 6px; }
 QFrame#card[clickable="true"]:hover { background: %(cardHover)s; }
+QFrame#sep { background: %(line)s; min-height: 1px; max-height: 1px; border: none; }
+QWidget#exphead { border-radius: 6px; }
+QWidget#exphead:hover { background: %(cardHover)s; }
+QTimeEdit { background: %(button)s; border: 1px solid %(fieldBorder)s; border-radius: 5px; padding: 4px 8px; }
 QFrame#hero { background: %(card)s; border: 1px solid %(border)s; border-radius: 8px; }
 QToolButton#navitem { background: transparent; border: none; border-radius: 5px; padding: 7px 10px; text-align: left; }
 QToolButton#navitem:hover { background: %(hover)s; }
@@ -900,9 +904,13 @@ class SystemPage(CategoryPage):
         self.add(h2(L("Bildschirm", "Display")))
         self.display = DisplaySection(self.win)
         self.add(self.display)
+        self.add(night_light_expander())
         # Sound
         self.add(h2("Sound"))
         self.add(SoundSection(self.win))
+        self.add(h2(L("Benachrichtigungen und Energie", "Notifications & power")))
+        self.add(notifications_expander())
+        self.add(power_expander())
         # Speicher
         self.add(h2(L("Speicher", "Storage")))
         self.add(StorageWidget(self.win))
@@ -1143,6 +1151,8 @@ class DevicesPage(CategoryPage):
         self.bt_lay.setSpacing(4)
         self.add(self.bt)
         self.load_bt()
+        self.add(h2(L("Eingabegeräte", "Input devices")))
+        self.add(InputSection(self.win))
 
     def load_bt(self):
         _clear_layout(self.bt_lay)
@@ -1717,6 +1727,778 @@ class GamingPage(CategoryPage):
         self.add(c)
 
 
+# ── KDE-Konfiguration lesen/schreiben ─────────────────────────────────────────
+
+KWRITE = which("kwriteconfig6", "kwriteconfig5")
+KREAD = which("kreadconfig6", "kreadconfig5")
+
+
+def kread(file, groups, key, default=""):
+    if not KREAD:
+        return str(default)
+    cmd = [KREAD, "--file", file]
+    for g in groups:
+        cmd += ["--group", g]
+    cmd += ["--key", key, "--default", str(default)]
+    code, out, _ = run(cmd, 5)
+    return out.strip() if code == 0 else str(default)
+
+
+def kbool(file, groups, key, default=False):
+    return kread(file, groups, key, "true" if default else "false").lower() in ("true", "1", "yes")
+
+
+def kint(file, groups, key, default=0):
+    try:
+        return int(float(kread(file, groups, key, default)))
+    except ValueError:
+        return default
+
+
+def kwrite(file, groups, key, value):
+    """Wert schreiben und Plasma benachrichtigen (--notify) – None löscht den Eintrag."""
+    if not KWRITE:
+        return False
+    cmd = [KWRITE, "--notify", "--file", file]
+    for g in groups:
+        cmd += ["--group", g]
+    cmd += ["--key", key]
+    if value is None:
+        cmd += ["--delete"]
+    elif isinstance(value, bool):
+        cmd += ["--type", "bool", "true" if value else "false"]
+    else:
+        cmd += [str(value)]
+    return run(cmd, 5)[0] == 0
+
+
+def busctl(*args, timeout=10):
+    return run(["busctl", "--user", *args], timeout)
+
+
+def kwin_reconfigure():
+    busctl("call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure")
+
+
+def kwin_effect(name, on):
+    busctl("call", "org.kde.KWin", "/Effects", "org.kde.kwin.Effects", "loadEffect" if on else "unloadEffect", "s", name)
+
+
+def bus_value(text):
+    """Ausgabe von busctl get-property ('b true', 'd 0.5', 's \"Name\"') → Python-Wert."""
+    text = text.strip()
+    if not text or " " not in text:
+        return None
+    t, v = text.split(" ", 1)
+    if t == "b":
+        return v == "true"
+    if t in ("d",):
+        return float(v)
+    if t in ("i", "u", "x", "t", "y", "n", "q"):
+        return int(v)
+    if t == "s":
+        return json.loads(v) if v.startswith('"') else v
+    return v
+
+
+# ── Aufklappbare Karten (wie die „Expander“ in Windows 11) ────────────────────
+
+class ClickArea(QWidget):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+class Expander(QFrame):
+    def __init__(self, icon, title, subtitle="", summary="", expanded=False, right=None):
+        super().__init__()
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = ClickArea()
+        head.setObjectName("exphead")
+        head.setAttribute(Qt.WA_StyledBackground, True)
+        head.setCursor(Qt.PointingHandCursor)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(16, 12, 14, 12)
+        hl.setSpacing(14)
+        ic = QLabel()
+        ic.setPixmap((icon if isinstance(icon, QIcon) else theme_icon(icon, "preferences-system")).pixmap(24, 24))
+        ic.setFixedSize(26, 26)
+        hl.addWidget(ic)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        texts.addWidget(QLabel(title))
+        self.sub = QLabel(subtitle)
+        self.sub.setObjectName("sub")
+        self.sub.setWordWrap(True)
+        self.sub.setVisible(bool(subtitle))
+        texts.addWidget(self.sub)
+        hl.addLayout(texts, 1)
+        self.summary = dim(summary, False)
+        hl.addWidget(self.summary)
+        if right is not None:
+            hl.addWidget(right)
+        self.chev = QLabel()
+        self.chev.setObjectName("dim")
+        hl.addWidget(self.chev)
+        head.clicked.connect(self.toggle)
+        lay.addWidget(head)
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.body_lay.setSpacing(0)
+        lay.addWidget(self.body)
+        self.expanded = expanded
+        self.body.setVisible(expanded)
+        self._chev()
+        self.search_text = f"{title} {subtitle}".lower()
+
+    def _chev(self):
+        self.chev.setText("▴" if self.expanded else "▾")
+
+    def toggle(self):
+        self.expanded = not self.expanded
+        self.body.setVisible(self.expanded)
+        self._chev()
+
+    def set_summary(self, text):
+        self.summary.setText(text)
+
+    def add_row(self, title, widget=None, subtitle=""):
+        sep = QFrame()
+        sep.setObjectName("sep")
+        self.body_lay.addWidget(sep)
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(56, 10, 16, 10)
+        rl.setSpacing(12)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        lab = QLabel(title)
+        lab.setWordWrap(True)
+        texts.addWidget(lab)
+        if subtitle:
+            s = QLabel(subtitle)
+            s.setObjectName("sub")
+            s.setWordWrap(True)
+            texts.addWidget(s)
+        rl.addLayout(texts, 1)
+        if widget is not None:
+            if isinstance(widget, QWidget):
+                rl.addWidget(widget)
+            else:
+                rl.addLayout(widget)
+        self.body_lay.addWidget(row)
+        return row
+
+
+def toggle(checked, on_change, labels=True):
+    t = Toggle((L("Ein", "On") if checked else L("Aus", "Off")) if labels else "")
+    t.setChecked(checked)
+
+    def changed(v):
+        if labels:
+            t.setText(L("Ein", "On") if v else L("Aus", "Off"))
+            t.updateGeometry()
+        on_change(v)
+    t.toggled.connect(changed)
+    return t
+
+
+def slider(minimum, maximum, value, on_change, fmt=str, width=220, delay=150):
+    box = QHBoxLayout()
+    s = QSlider(Qt.Horizontal)
+    s.setRange(minimum, maximum)
+    s.setValue(value)
+    s.setFixedWidth(width)
+    lab = QLabel(fmt(value))
+    lab.setMinimumWidth(56)
+    timer = QTimer(s)
+    timer.setSingleShot(True)
+    timer.setInterval(delay)
+    timer.timeout.connect(lambda: on_change(s.value()))
+    s.valueChanged.connect(lambda v: (lab.setText(fmt(v)), timer.start()))
+    box.addWidget(s)
+    box.addWidget(lab)
+    box.slider = s
+    return box
+
+
+def combo(items, current, on_change, width=None):
+    c = QComboBox()
+    for value, label in items:
+        c.addItem(label, value)
+    idx = c.findData(current)
+    c.setCurrentIndex(idx if idx >= 0 else 0)
+    if width:
+        c.setMinimumWidth(width)
+    c.currentIndexChanged.connect(lambda _=0: on_change(c.currentData()))
+    return c
+
+
+def minutes_items(values, never=True):
+    items = [(0, L("Nie", "Never"))] if never else []
+    for m in values:
+        items.append((m, L(f"{m} Minuten", f"{m} minutes") if m < 60 else L(f"{m // 60} Stunde{'n' if m >= 120 else ''}",
+                                                                              f"{m // 60} hour{'s' if m >= 120 else ''}")))
+    return items
+
+
+# ── Maus, Touchpad, Tastatur ──────────────────────────────────────────────────
+
+KWIN_DEV = "org.kde.KWin.InputDevice"
+
+
+def input_devices():
+    code, out, _ = busctl("get-property", "org.kde.KWin", "/org/kde/KWin/InputDevice",
+                          "org.kde.KWin.InputDeviceManager", "devicesSysNames")
+    devices = []
+    for sys_name in re.findall(r'"([^"]+)"', out if code == 0 else ""):
+        path = f"/org/kde/KWin/InputDevice/{sys_name}"
+        props = ["name", "pointer", "touchpad", "keyboard", "pointerAcceleration", "pointerAccelerationProfileFlat",
+                 "naturalScroll", "leftHanded", "scrollFactor", "tapToClick", "disableWhileTyping",
+                 "supportsPointerAcceleration", "supportsNaturalScroll", "supportsLeftHanded", "supportsDisableWhileTyping"]
+        code, out, _ = busctl("get-property", "org.kde.KWin", path, KWIN_DEV, *props)
+        if code != 0:
+            continue
+        values = [bus_value(l) for l in out.splitlines()]
+        d = dict(zip(props, values))
+        d["path"] = path
+        devices.append(d)
+    return devices
+
+
+def set_device(path, prop, typ, value):
+    v = ("true" if value else "false") if typ == "b" else str(value)
+    busctl("set-property", "org.kde.KWin", path, KWIN_DEV, prop, typ, v)
+
+
+class InputSection(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        devices = input_devices()
+        mice = [d for d in devices if d.get("pointer") and not d.get("touchpad") and d.get("supportsPointerAcceleration")]
+        pads = [d for d in devices if d.get("touchpad")]
+        seen = set()
+        for d in mice + pads:
+            name = d.get("name") or "?"
+            if name in seen:
+                continue
+            seen.add(name)
+            pad = bool(d.get("touchpad"))
+            e = Expander("input-touchpad" if pad else "input-mouse", "Touchpad" if pad else L("Maus", "Mouse"), name)
+            path = d["path"]
+            acc = int(round((d.get("pointerAcceleration") or 0) * 100))
+            e.add_row(L("Zeigergeschwindigkeit", "Pointer speed"),
+                      slider(-100, 100, acc, lambda v, p=path: set_device(p, "pointerAcceleration", "d", v / 100),
+                             fmt=lambda v: f"{v:+d}" if v else "0"))
+            e.add_row(L("Zeigerbeschleunigung", "Enhance pointer precision"),
+                      toggle(not d.get("pointerAccelerationProfileFlat"),
+                             lambda on, p=path: (set_device(p, "pointerAccelerationProfileFlat", "b", not on),
+                                                 set_device(p, "pointerAccelerationProfileAdaptive", "b", on))),
+                      L("Aus = jede Bewegung gleich weit (gut für Spiele)", "Off = consistent movement (good for games)"))
+            sf = d.get("scrollFactor") or 1.0
+            e.add_row(L("Scrollgeschwindigkeit", "Scroll speed"),
+                      slider(10, 300, int(round(sf * 100)), lambda v, p=path: set_device(p, "scrollFactor", "d", v / 100),
+                             fmt=lambda v: f"{v / 100:.1f}×".replace(".", "," if GERMAN else ".")))
+            if d.get("supportsNaturalScroll"):
+                e.add_row(L("Natürliches Scrollen", "Natural scrolling"),
+                          toggle(bool(d.get("naturalScroll")), lambda on, p=path: set_device(p, "naturalScroll", "b", on)),
+                          L("Inhalt folgt den Fingern wie am Handy", "Content follows your fingers like on a phone"))
+            if d.get("supportsLeftHanded"):
+                e.add_row(L("Primäre Maustaste rechts (Linkshänder)", "Primary button on the right (left-handed)"),
+                          toggle(bool(d.get("leftHanded")), lambda on, p=path: set_device(p, "leftHanded", "b", on)))
+            if pad:
+                e.add_row(L("Tippen zum Klicken", "Tap to click"),
+                          toggle(bool(d.get("tapToClick")), lambda on, p=path: set_device(p, "tapToClick", "b", on)))
+                if d.get("supportsDisableWhileTyping"):
+                    e.add_row(L("Beim Tippen deaktivieren", "Disable while typing"),
+                              toggle(bool(d.get("disableWhileTyping")), lambda on, p=path: set_device(p, "disableWhileTyping", "b", on)))
+            lay.addWidget(e)
+        if not seen:
+            lay.addWidget(Card("input-mouse", L("Maus", "Mouse"),
+                               L("Geräte konnten nicht über KWin gelesen werden – „Maus“ unten verwenden.",
+                                 "Couldn't read devices from KWin – use “Mouse” below.")))
+
+        # Tastatur
+        kb = Expander("input-keyboard", L("Tastatur", "Keyboard"), L("NumLock, Tastenwiederholung", "Num Lock, key repeat"))
+        f, g = "kcminputrc", ["Keyboard"]
+        kb.add_row(L("NumLock beim Start", "Num Lock at startup"),
+                   combo([(0, L("Einschalten", "Turn on")), (1, L("Ausschalten", "Turn off")), (2, L("Nicht ändern", "Leave unchanged"))],
+                         kint(f, g, "NumLock", 2), lambda v: kwrite(f, g, "NumLock", v)),
+                   L("Gilt ab der nächsten Anmeldung", "Applies from the next login"))
+        rep = kread(f, g, "KeyRepeat", "repeat")
+        kb.add_row(L("Tastenwiederholung", "Key repeat"),
+                   toggle(rep == "repeat", lambda on: kwrite(f, g, "KeyRepeat", "repeat" if on else "nothing")))
+        kb.add_row(L("Verzögerung bis zur Wiederholung", "Repeat delay"),
+                   slider(100, 1000, kint(f, g, "RepeatDelay", 600), lambda v: kwrite(f, g, "RepeatDelay", v),
+                          fmt=lambda v: f"{v} ms"))
+        try:
+            rate = int(float(kread(f, g, "RepeatRate", "25")))
+        except ValueError:
+            rate = 25
+        kb.add_row(L("Wiederholrate", "Repeat rate"),
+                   slider(5, 60, rate, lambda v: kwrite(f, g, "RepeatRate", v), fmt=lambda v: L(f"{v}/s", f"{v}/s")))
+        lay.addWidget(kb)
+
+
+# ── Nachtlicht, Benachrichtigungen, Energie ───────────────────────────────────
+
+def hhmm_to_qtime(text, default):
+    from PySide6.QtCore import QTime
+    t = QTime.fromString(text.zfill(4), "HHmm")
+    return t if t.isValid() else QTime.fromString(default, "HHmm")
+
+
+def night_light_expander():
+    from PySide6.QtWidgets import QTimeEdit
+    f, g = "kwinrc", ["NightColor"]
+
+    def w(key, value):
+        kwrite(f, g, key, value)
+        kwin_reconfigure()
+    active = kbool(f, g, "Active", False)
+    e = Expander("redshift-status-on|weather-clear-night", L("Nachtlicht", "Night light"),
+                 L("Wärmere Farben, die beim Einschlafen helfen", "Warmer colors to help you sleep"),
+                 right=toggle(active, lambda on: w("Active", on)))
+    e.add_row(L("Stärke (Farbtemperatur)", "Strength (color temperature)"),
+              slider(-6500, -1900, -kint(f, g, "NightTemperature", 4500), lambda v: w("NightTemperature", -v),
+                     fmt=lambda v: f"{-v} K"),
+              L("Weiter rechts = wärmer", "Further right = warmer"))
+    mode = kread(f, g, "Mode", "Automatic")
+    e.add_row(L("Zeitplan", "Schedule"),
+              combo([("Automatic", L("Sonnenuntergang bis Sonnenaufgang", "Sunset to sunrise")),
+                     ("Times", L("Feste Uhrzeiten", "Set hours")), ("Constant", L("Immer an", "Always on"))],
+                    mode if mode in ("Automatic", "Times", "Constant") else "Automatic", lambda v: w("Mode", v)))
+    row = QHBoxLayout()
+    on_t = QTimeEdit(hhmm_to_qtime(kread(f, g, "EveningBeginFixed", "2000"), "2000"))
+    off_t = QTimeEdit(hhmm_to_qtime(kread(f, g, "MorningBeginFixed", "0600"), "0600"))
+    for t in (on_t, off_t):
+        t.setDisplayFormat("HH:mm")
+    on_t.timeChanged.connect(lambda t: w("EveningBeginFixed", t.toString("HHmm")))
+    off_t.timeChanged.connect(lambda t: w("MorningBeginFixed", t.toString("HHmm")))
+    row.addWidget(QLabel(L("Ein", "On")))
+    row.addWidget(on_t)
+    row.addSpacing(12)
+    row.addWidget(QLabel(L("Aus", "Off")))
+    row.addWidget(off_t)
+    e.add_row(L("Feste Uhrzeiten", "Set hours"), row, L("Nur bei Zeitplan „Feste Uhrzeiten“", "Only with “Set hours”"))
+    return e
+
+
+def notifications_expander():
+    f = "plasmanotifyrc"
+    until = kread(f, ["DoNotDisturb"], "Until", "")
+    dnd = bool(until) and until > __import__("datetime").datetime.now().isoformat()
+
+    def set_dnd(on):
+        kwrite(f, ["DoNotDisturb"], "Until", "2099-12-31T23:59:59" if on else None)
+    e = Expander("preferences-desktop-notification", L("Benachrichtigungen", "Notifications"),
+                 L("Meldungen von Apps und System", "Alerts from apps and system"))
+    e.add_row(L("Nicht stören", "Do not disturb"), toggle(dnd, set_dnd),
+              L("Benachrichtigungen werden nur still gesammelt", "Notifications are only collected silently"))
+    e.add_row(L("Im Vollbild nicht stören", "Don't disturb in full screen"),
+              toggle(kbool(f, ["DoNotDisturb"], "WhenFullscreen", True), lambda on: kwrite(f, ["DoNotDisturb"], "WhenFullscreen", on)),
+              L("Z. B. bei Spielen und Videos", "E.g. in games and videos"))
+    e.add_row(L("Anzeigedauer", "Show notifications for"),
+              combo([(3000, "3 s"), (5000, "5 s"), (7000, "7 s"), (10000, "10 s"), (20000, "20 s"), (30000, "30 s")],
+                    kint(f, ["Notifications"], "PopupTimeout", 5000), lambda v: kwrite(f, ["Notifications"], "PopupTimeout", v)))
+    e.add_row(L("Position", "Position"),
+              combo([("CloseToWidget", L("Beim Benachrichtigungssymbol", "Near the notification icon")),
+                     ("BottomRight", L("Unten rechts", "Bottom right")), ("TopRight", L("Oben rechts", "Top right")),
+                     ("TopCenter", L("Oben Mitte", "Top center")), ("BottomLeft", L("Unten links", "Bottom left")),
+                     ("TopLeft", L("Oben links", "Top left"))],
+                    kread(f, ["Notifications"], "PopupPosition", "CloseToWidget"),
+                    lambda v: kwrite(f, ["Notifications"], "PopupPosition", v)))
+    e.add_row(L("Unwichtige Benachrichtigungen anzeigen", "Show low-priority notifications"),
+              toggle(kbool(f, ["Notifications"], "LowPriorityPopups", True), lambda on: kwrite(f, ["Notifications"], "LowPriorityPopups", on)))
+    return e
+
+
+def power_expander():
+    f = "powerdevilrc"
+
+    def refresh():
+        busctl("call", "org.kde.Solid.PowerManagement", "/org/kde/Solid/PowerManagement",
+               "org.kde.Solid.PowerManagement", "refreshStatus")
+
+    def set_display(minutes):
+        kwrite(f, ["AC", "Display"], "TurnOffDisplayWhenIdle", minutes > 0)
+        if minutes > 0:
+            kwrite(f, ["AC", "Display"], "TurnOffDisplayIdleTimeoutSec", minutes * 60)
+        refresh()
+
+    def set_suspend(minutes):
+        kwrite(f, ["AC", "SuspendAndShutdown"], "AutoSuspendAction", 1 if minutes > 0 else 0)
+        if minutes > 0:
+            kwrite(f, ["AC", "SuspendAndShutdown"], "AutoSuspendIdleTimeoutSec", minutes * 60)
+        refresh()
+
+    def set_dim(minutes):
+        kwrite(f, ["AC", "Display"], "DimDisplayWhenIdle", minutes > 0)
+        if minutes > 0:
+            kwrite(f, ["AC", "Display"], "DimDisplayIdleTimeoutSec", minutes * 60)
+        refresh()
+    e = Expander("preferences-system-power-management", L("Energie und Standby", "Power & sleep"),
+                 L("Bildschirm aus, Standby, Energiemodus", "Screen off, sleep, power mode"))
+    disp = kint(f, ["AC", "Display"], "TurnOffDisplayIdleTimeoutSec", 600) // 60 if kbool(f, ["AC", "Display"], "TurnOffDisplayWhenIdle", True) else 0
+    dim_m = kint(f, ["AC", "Display"], "DimDisplayIdleTimeoutSec", 300) // 60 if kbool(f, ["AC", "Display"], "DimDisplayWhenIdle", True) else 0
+    susp = kint(f, ["AC", "SuspendAndShutdown"], "AutoSuspendIdleTimeoutSec", 900) // 60 \
+        if kint(f, ["AC", "SuspendAndShutdown"], "AutoSuspendAction", 1) else 0
+    steps = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 300]
+
+    def items(cur):
+        it = minutes_items(steps)
+        if cur and cur not in steps:
+            it.append((cur, L(f"{cur} Minuten", f"{cur} minutes")))
+        return it
+    e.add_row(L("Bildschirm abdunkeln nach", "Dim screen after"), combo(items(dim_m), dim_m, set_dim))
+    e.add_row(L("Bildschirm ausschalten nach", "Turn off screen after"), combo(items(disp), disp, set_display))
+    e.add_row(L("Standbymodus nach", "Put the PC to sleep after"), combo(items(susp), susp, set_suspend))
+    ppc = which("powerprofilesctl")
+    if ppc:
+        code, out, _ = run([ppc, "list"], 5)
+        profiles = re.findall(r"^\s*\*?\s*([a-z-]+):\s*$", out, re.M)
+        cur = run([ppc, "get"], 5)[1].strip()
+        names = {"performance": L("Höchstleistung", "Best performance"), "balanced": L("Ausbalanciert", "Balanced"),
+                 "power-saver": L("Energiesparmodus", "Power saver")}
+        if profiles:
+            e.add_row(L("Energiemodus", "Power mode"),
+                      combo([(p, names.get(p, p)) for p in profiles], cur, lambda v: background([ppc, "set", v], lambda *a: None)))
+    return e
+
+
+# ── Apps: Standard-Apps und Autostart ─────────────────────────────────────────
+
+APP_DIRS = None
+
+
+def app_dirs():
+    global APP_DIRS
+    if APP_DIRS is None:
+        APP_DIRS = [Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / "applications"]
+        APP_DIRS += [Path(d) / "applications" for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if d]
+    return APP_DIRS
+
+
+_APPS = None
+
+
+def all_apps():
+    """Alle sichtbaren Programme: Desktop-ID → (Name, Symbol, MIME-Typen)."""
+    global _APPS
+    if _APPS is not None:
+        return _APPS
+    apps = {}
+    for d in app_dirs():
+        if not d.is_dir():
+            continue
+        for f in d.glob("*.desktop"):
+            if f.name in apps:
+                continue
+            cp = read_ini(str(f))
+            if not cp.has_section("Desktop Entry"):
+                continue
+            e = cp["Desktop Entry"]
+            if e.get("NoDisplay") == "true" or e.get("Hidden") == "true" or e.get("Type", "Application") != "Application":
+                apps[f.name] = None
+                continue
+            name = (e.get("Name[de]") if GERMAN else None) or e.get("Name", f.stem)
+            apps[f.name] = (name, e.get("Icon", ""), [m for m in e.get("MimeType", "").split(";") if m],
+                            e.get("Categories", ""))
+    _APPS = {k: v for k, v in apps.items() if v}
+    return _APPS
+
+
+DEFAULT_KINDS = [
+    ("web", L("Webbrowser", "Web browser"), "internet-web-browser",
+     ["x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"]),
+    ("mail", "E-Mail", "internet-mail", ["x-scheme-handler/mailto"]),
+    ("files", L("Dateimanager", "File manager"), "system-file-manager", ["inode/directory"]),
+    ("image", L("Bilder", "Photos"), "image-x-generic", ["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff"]),
+    ("music", L("Musik", "Music"), "audio-x-generic", ["audio/mpeg", "audio/flac", "audio/x-flac", "audio/ogg", "audio/x-wav",
+                                                       "audio/mp4", "audio/aac", "audio/x-vorbis+ogg", "audio/opus"]),
+    ("video", "Video", "video-x-generic", ["video/mp4", "video/x-matroska", "video/webm", "video/x-msvideo", "video/quicktime", "video/mpeg"]),
+    ("pdf", "PDF", "application-pdf", ["application/pdf"]),
+    ("text", L("Texteditor", "Text editor"), "text-x-generic", ["text/plain"]),
+    ("archive", L("Archive (ZIP, RAR …)", "Archives (ZIP, RAR …)"), "package-x-generic",
+     ["application/zip", "application/x-7z-compressed", "application/vnd.rar", "application/x-tar", "application/x-compressed-tar"]),
+]
+
+
+def default_apps_expander():
+    e = Expander("preferences-desktop-default-applications", L("Standard-Apps", "Default apps"),
+                 L("Welche App Links, Ordner, Musik, Videos … öffnet", "Which app opens links, folders, music, videos …"), expanded=True)
+    xm = which("xdg-mime")
+    if not xm:
+        e.add_row(L("xdg-mime nicht gefunden (Paket xdg-utils).", "xdg-mime not found (xdg-utils)."))
+        return e
+    apps = all_apps()
+    for key, title, icon, mimes in DEFAULT_KINDS:
+        cands = sorted(((v[0], k) for k, v in apps.items() if any(m in v[2] for m in mimes)), key=lambda t: t[0].lower())
+        if not cands:
+            continue
+        cur = run([xm, "query", "default", mimes[0]], 5)[1].strip()
+        items = [(k, n) for n, k in cands]
+        if cur and cur not in [k for k, _ in items]:
+            items.insert(0, (cur, cur.removesuffix(".desktop")))
+
+        def apply(desktop, mimes=mimes, key=key):
+            run([xm, "default", desktop, *mimes], 10)
+            if key == "web":
+                xs = which("xdg-settings")
+                if xs:
+                    run([xs, "set", "default-web-browser", desktop], 10)
+                kwrite("kdeglobals", ["General"], "BrowserApplication", desktop)
+        c = combo(items, cur, apply, width=240)
+        lab_icon = theme_icon(apps.get(cur, ("", "", [], ""))[1], icon) if cur else theme_icon(icon)
+        c.setItemIcon(c.currentIndex(), lab_icon)
+        e.add_row(title, c)
+    term_items = [(k, v[0]) for k, v in apps.items() if "TerminalEmulator" in v[3]]
+    if term_items:
+        cur = kread("kdeglobals", ["General"], "TerminalService", "org.kde.konsole.desktop")
+        e.add_row("Terminal", combo(sorted(term_items, key=lambda t: t[1].lower()), cur,
+                                    lambda v: (kwrite("kdeglobals", ["General"], "TerminalService", v),
+                                               kwrite("kdeglobals", ["General"], "TerminalApplication", v.removesuffix(".desktop"))),
+                                    width=240))
+    return e
+
+
+def autostart_entries():
+    user_dir = Path.home() / ".config" / "autostart"
+    entries = {}
+    for d in (Path("/etc/xdg/autostart"), user_dir):
+        if not d.is_dir():
+            continue
+        for f in d.glob("*.desktop"):
+            cp = read_ini(str(f))
+            if not cp.has_section("Desktop Entry"):
+                continue
+            e = cp["Desktop Entry"]
+            only = [x for x in e.get("OnlyShowIn", "").split(";") if x]
+            nots = [x for x in e.get("NotShowIn", "").split(";") if x]
+            if (only and "KDE" not in only) or "KDE" in nots:
+                entries.pop(f.name, None)
+                continue
+            if e.get("NoDisplay") == "true" and d != user_dir and not e.get("X-KDE-autostart-phase"):
+                pass
+            name = (e.get("Name[de]") if GERMAN else None) or e.get("Name", f.stem)
+            enabled = e.get("Hidden", "false") != "true" and e.get("X-GNOME-Autostart-enabled", "true") != "false"
+            entries[f.name] = dict(file=f, name=name, icon=e.get("Icon", "application-x-executable"), enabled=enabled,
+                                   system=d != user_dir and not (user_dir / f.name).exists(), user=d == user_dir,
+                                   comment=(e.get("Comment[de]") if GERMAN else None) or e.get("Comment", ""),
+                                   plasma=e.get("X-KDE-autostart-phase") is not None or f.name.startswith(("org.kde.", "kde-", "polkit")))
+    return sorted(entries.values(), key=lambda x: (x["plasma"], x["name"].lower()))
+
+
+def set_autostart(entry, on):
+    user_dir = Path.home() / ".config" / "autostart"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    target = user_dir / entry["file"].name
+    if not target.exists():
+        shutil.copy2(entry["file"], target)
+    lines = target.read_text(errors="replace").splitlines()
+    out, in_entry, done = [], False, False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            if in_entry and not done:
+                out.append(f"Hidden={'false' if on else 'true'}")
+                done = True
+            in_entry = s == "[Desktop Entry]"
+        elif in_entry and (s.startswith("Hidden=") or s.startswith("X-GNOME-Autostart-enabled=")):
+            if not done:
+                out.append(f"Hidden={'false' if on else 'true'}")
+                done = True
+            continue
+        out.append(line)
+    if in_entry and not done:
+        out.append(f"Hidden={'false' if on else 'true'}")
+    target.write_text("\n".join(out) + "\n")
+
+
+class AppsPage(CategoryPage):
+    native_count = 1
+
+    def build_native(self):
+        self.add(default_apps_expander())
+        self.add(h2("Autostart"))
+        add = QPushButton(L("App hinzufügen", "Add app"))
+        add.clicked.connect(lambda: self.win.open_module("kcm_autostart"))
+        self.add(Card("system-run", L("Autostart-Apps", "Startup apps"),
+                      L("Diese Apps starten automatisch nach der Anmeldung", "These apps start automatically when you sign in"), add))
+        entries = autostart_entries()
+        plasma_hdr = False
+        for en in entries:
+            if en["plasma"] and not plasma_hdr:
+                self.add(dim(L("Systemdienste (nur ändern, wenn du weißt, was sie tun):",
+                               "System services (only change if you know what they do):")))
+                plasma_hdr = True
+            self.add(Card(en["icon"], en["name"], en["comment"], toggle(en["enabled"], lambda on, x=en: set_autostart(x, on))))
+        if not entries:
+            self.add(dim(L("Keine Autostart-Einträge gefunden.", "No startup entries found.")))
+
+
+# ── Konten ────────────────────────────────────────────────────────────────────
+
+class AccountsPage(CategoryPage):
+    native_count = 1
+
+    def build_native(self):
+        name, full, avatar = user_info()
+        c = Card(None, full, L(f"Lokales Konto · {name}", f"Local account · {name}"), clickable=True)
+        pic = QLabel()
+        pic.setPixmap(round_pixmap(avatar, 56, full[:1], self.win.colors["line"]))
+        c.layout().insertWidget(0, pic)
+        c.clicked.connect(lambda: self.win.open_module("kcm_users"))
+        self.add(c)
+        self.add(h2(L("Anmeldeoptionen", "Sign-in options")))
+        f, g = "ksmserverrc", ["General"]
+        mode = kread(f, g, "loginMode", "restorePreviousLogout")
+        self.add(Card("system-reboot|view-refresh", L("Apps beim Anmelden wiederherstellen", "Restart apps when signing in"),
+                      L("Öffnet die Programme, die beim Abmelden offen waren", "Reopens the apps that were open when you signed out"),
+                      toggle(mode != "emptySession", lambda on: kwrite(f, g, "loginMode", "restorePreviousLogout" if on else "emptySession"))))
+        self.add(Card("system-shutdown", L("Herunterfahren bestätigen", "Confirm shutdown"),
+                      L("Vor dem Abmelden, Neustarten und Ausschalten nachfragen", "Ask before signing out, restarting or shutting down"),
+                      toggle(kbool(f, g, "confirmLogout", True), lambda on: kwrite(f, g, "confirmLogout", on))))
+
+
+# ── Zeit und Sprache ──────────────────────────────────────────────────────────
+
+class TimePage(CategoryPage):
+    native_count = 1
+
+    def build_native(self):
+        td = which("timedatectl")
+        self.clock = QLabel()
+        self.clock.setObjectName("big")
+        self._tick()
+        t = QTimer(self)
+        t.timeout.connect(self._tick)
+        t.start(1000)
+        self.add(self.clock)
+        if not td:
+            self.add(dim(L("timedatectl nicht gefunden.", "timedatectl not found.")))
+            return
+        info = dict(l.split("=", 1) for l in run([td, "show"], 5)[1].splitlines() if "=" in l)
+        self.add(h2(L("Datum und Uhrzeit", "Date & time")))
+        self.add(Card("preferences-system-time", L("Uhrzeit automatisch festlegen", "Set time automatically"),
+                      L("Über das Internet (NTP) – braucht Administratorrechte", "Via the internet (NTP) – needs admin rights"),
+                      toggle(info.get("NTP") == "yes", lambda on: background([td, "set-ntp", "true" if on else "false"], self._done))))
+        zones = run([td, "list-timezones"], 10)[1].split()
+        cur = info.get("Timezone", "")
+        zc = combo([(z, z.replace("_", " ")) for z in zones], cur, lambda z: background([td, "set-timezone", z], self._done), width=260)
+        zc.setEditable(True)
+        zc.setInsertPolicy(QComboBox.NoInsert)
+        self.add(Card("preferences-desktop-locale|globe", L("Zeitzone", "Time zone"), "", zc))
+
+    def _tick(self):
+        from PySide6.QtCore import QDateTime
+        loc = QLocale(QLocale.German) if GERMAN else QLocale(QLocale.English)
+        self.clock.setText(loc.toString(QDateTime.currentDateTime(), "dddd, d. MMMM yyyy   HH:mm:ss" if GERMAN else "dddd, MMMM d, yyyy   h:mm:ss AP"))
+
+    def _done(self, code, out, err):
+        if code != 0 and err.strip():
+            QMessageBox.warning(self, WINDOW_TITLE, err.strip())
+
+
+# ── Barrierefreiheit ──────────────────────────────────────────────────────────
+
+class AccessibilityPage(CategoryPage):
+    native_count = 1
+
+    def build_native(self):
+        self.add(h2(L("Visuelle Effekte", "Visual effects")))
+        factor = kread("kdeglobals", ["KDE"], "AnimationDurationFactor", "1")
+        try:
+            factor = float(factor)
+        except ValueError:
+            factor = 1.0
+        speed = slider(0, 200, int(factor * 100) if factor > 0 else 100,
+                       lambda v: kwrite("kdeglobals", ["KDE"], "AnimationDurationFactor", round(v / 100, 2)),
+                       fmt=lambda v: f"{v} %")
+        self.add(Card("preferences-desktop-effects", L("Animationseffekte", "Animation effects"),
+                      L("Aus = alles erscheint sofort", "Off = everything appears instantly"),
+                      toggle(factor > 0, lambda on: kwrite("kdeglobals", ["KDE"], "AnimationDurationFactor", 1.0 if on else 0.0))))
+        self.add(Card("chronometer|speedometer|preferences-desktop-effects", L("Animationsdauer", "Animation duration"),
+                      L("Kleiner = schneller", "Lower = faster"), speed))
+        blur = kbool("kwinrc", ["Plugins"], "blurEnabled", True)
+
+        def set_blur(on):
+            kwrite("kwinrc", ["Plugins"], "blurEnabled", on)
+            kwrite("kwinrc", ["Plugins"], "contrastEnabled", on)
+            kwin_effect("blur", on)
+            kwin_effect("contrast", on)
+        self.add(Card("preferences-desktop-color", L("Transparenzeffekte", "Transparency effects"),
+                      L("Durchscheinende Fenster und Leisten", "Translucent windows and panels"), toggle(blur, set_blur)))
+        self.add(h2(L("Sehen", "Vision")))
+        zoom = kbool("kwinrc", ["Plugins"], "zoomEnabled", True)
+
+        def set_zoom(on):
+            kwrite("kwinrc", ["Plugins"], "zoomEnabled", on)
+            kwin_effect("zoom", on)
+        self.add(Card("zoom-in", L("Bildschirmlupe", "Magnifier"),
+                      L("Vergrößern mit Meta + Plus, verkleinern mit Meta + Minus", "Zoom in with Meta + Plus, out with Meta + Minus"),
+                      toggle(zoom, set_zoom)))
+        f = "kcminputrc"
+        size = kint(f, ["Mouse"], "cursorSize", 24)
+        ct = which("plasma-apply-cursortheme")
+        if ct:
+            theme = kread(f, ["Mouse"], "cursorTheme", "breeze_cursors")
+            self.add(Card("preferences-cursors", L("Mauszeigergröße", "Mouse pointer size"), "",
+                          combo([(24, L("Normal (24)", "Normal (24)")), (32, "32"), (36, "36"), (48, L("Groß (48)", "Large (48)")),
+                                 (64, "64"), (72, "72"), (96, L("Sehr groß (96)", "Extra large (96)"))], size,
+                                lambda v: background([ct, "--size", str(v), theme], lambda *a: None))))
+
+
+# ── Datenschutz und Sicherheit ────────────────────────────────────────────────
+
+class PrivacyPage(CategoryPage):
+    native_count = 1
+
+    def build_native(self):
+        f, g = "kscreenlockerrc", ["Daemon"]
+
+        def w(key, value):
+            kwrite(f, g, key, value)
+            busctl("call", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.kde.screensaver", "configure")
+        e = Expander("system-lock-screen", L("Bildschirmsperre", "Screen lock"),
+                     L("Automatisch sperren und beim Aufwachen sperren", "Lock automatically and on wake"), expanded=True)
+        auto = kint(f, g, "Timeout", 5) if kbool(f, g, "Autolock", True) else 0
+        steps = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120]
+        items = minutes_items(steps)
+        if auto and auto not in steps:
+            items.append((auto, f"{auto} min"))
+        e.add_row(L("Automatisch sperren nach", "Lock automatically after"),
+                  combo(items, auto, lambda m: (w("Autolock", m > 0), w("Timeout", m) if m else None)))
+        e.add_row(L("Nach dem Standby sperren", "Lock after waking from sleep"),
+                  toggle(kbool(f, g, "LockOnResume", True), lambda on: w("LockOnResume", on)))
+        e.add_row(L("Ohne Passwort entsperren innerhalb von", "Unlock without password within"),
+                  combo([(0, L("Sofort Passwort", "Password right away")), (5, "5 s"), (10, "10 s"), (30, "30 s"), (60, "1 min")],
+                        kint(f, g, "LockGrace", 5), lambda v: w("LockGrace", v)))
+        self.add(e)
+        self.add(h2(L("Suche", "Search")))
+        bc = which("balooctl6", "balooctl")
+        if bc:
+            on = kbool("baloofilerc", ["Basic Settings"], "Indexing-Enabled", True)
+            self.add(Card("edit-find|baloo", L("Dateisuche (Indizierung)", "File search (indexing)"),
+                          L("Durchsucht Dateien im Hintergrund für eine schnelle Suche – kostet etwas Leistung",
+                            "Indexes files in the background for fast search – uses some resources"),
+                          toggle(on, lambda v: background([bc, "enable" if v else "disable"], lambda *a: None))))
+        self.add(Card("document-open-recent", L("Zuletzt geöffnete Dateien merken", "Remember recently opened files"),
+                      L("Für „Zuletzt verwendet“ im Startmenü und in Apps", "For “Recent” in the start menu and apps"),
+                      toggle(kread("kdeglobals", ["RecentDocuments"], "UseRecent", "true") != "false",
+                             lambda v: kwrite("kdeglobals", ["RecentDocuments"], "UseRecent", v))))
+
+
 # ── Alle Einstellungen ────────────────────────────────────────────────────────
 
 class AllPage(Page):
@@ -1783,6 +2565,19 @@ def NATIVE_INDEX():
         (L("Akzentfarbe", "Accent color"), "personalization", "akzent farbe accent color hell dunkel dark light"),
         (L("Symbole und Mauszeiger", "Icons & cursor"), "personalization", "symbole icons mauszeiger cursor design theme"),
         ("Updates", "update", "update aktualisieren pacman paru aur upgrade"),
+        (L("Nachtlicht", "Night light"), "system", "nachtlicht night light blaulicht farbtemperatur"),
+        (L("Benachrichtigungen / Nicht stören", "Notifications / Do not disturb"), "system", "benachrichtigung nicht stören notification dnd"),
+        (L("Energie und Standby", "Power & sleep"), "system", "energie standby sleep bildschirm aus energiemodus power"),
+        (L("Maus und Touchpad", "Mouse & touchpad"), "devices", "maus mouse zeiger geschwindigkeit beschleunigung scrollen touchpad linkshänder"),
+        (L("Tastatur / NumLock", "Keyboard / Num Lock"), "devices", "tastatur keyboard numlock wiederholung"),
+        (L("Standard-Apps", "Default apps"), "apps", "standard browser mail musik video bilder pdf dateimanager default"),
+        ("Autostart", "apps", "autostart startup start anmeldung"),
+        (L("Zeitzone und Uhrzeit", "Time zone & time"), "time", "zeit uhrzeit datum zeitzone ntp time"),
+        (L("Animationen und Transparenz", "Animations & transparency"), "accessibility", "animation transparenz effekte blur"),
+        (L("Bildschirmlupe / Zeigergröße", "Magnifier / pointer size"), "accessibility", "lupe zoom mauszeiger größe"),
+        (L("Bildschirmsperre", "Screen lock"), "privacy", "sperre sperrbildschirm lock passwort"),
+        (L("Dateisuche (Baloo)", "File search (Baloo)"), "privacy", "baloo dateisuche indizierung suche"),
+        (L("Apps beim Anmelden wiederherstellen", "Restart apps at sign-in"), "accounts", "sitzung anmelden wiederherstellen session"),
     ]
 
 
@@ -1852,7 +2647,9 @@ class Settings(QMainWindow):
         self.pages = QStackedWidget()
         self.page_widgets = {}
         classes = {"home": HomePage, "system": SystemPage, "devices": DevicesPage, "network": NetworkPage,
-                   "personalization": PersonalizationPage, "update": UpdatePage, "gaming": GamingPage, "all": AllPage}
+                   "personalization": PersonalizationPage, "update": UpdatePage, "gaming": GamingPage, "all": AllPage,
+                   "apps": AppsPage, "accounts": AccountsPage, "time": TimePage, "accessibility": AccessibilityPage,
+                   "privacy": PrivacyPage}
         for key, title, _icon, _sub in CATEGORIES:
             cls = classes.get(key, CategoryPage)
             page = cls(self, title) if cls in (HomePage, AllPage) else cls(self, key, title)
