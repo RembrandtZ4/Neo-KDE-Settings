@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -624,17 +624,43 @@ def round_pixmap(path_or_none, size, letter="?", color="#6e6e6e"):
     return out
 
 
+def _resolve_wallpaper(value):
+    path = QUrl(value).toLocalFile() if value.startswith("file:") else value
+    if os.path.isdir(path):  # Hintergrund-Paket → größtes Bild nehmen
+        imgs = [f for f in Path(path, "contents", "images").glob("*") if f.is_file()]
+        path = str(max(imgs, key=lambda f: f.stat().st_size)) if imgs else ""
+    return path if path and os.path.isfile(path) else None
+
+
+def plasma_wallpapers():
+    """(aktuelles Bild, zuletzt benutzte Bilder) aus der Plasma-Konfiguration.
+    Die Abschnitte heißen dort z. B. [Containments][1][Wallpaper][org.kde.image][General] – deshalb eigener Leser."""
+    cfg = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
+    current, recent, section = None, [], ""
+    try:
+        lines = cfg.read_text(errors="replace").splitlines()
+    except OSError:
+        return None, []
+    for line in lines:
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+            continue
+        if not section.endswith("[Wallpaper][org.kde.image][General]") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key == "Image" and current is None:
+            current = _resolve_wallpaper(value)
+        elif key == "usersWallpapers":
+            for v in value.split(","):
+                r = _resolve_wallpaper(v.strip())
+                if r and r not in recent:
+                    recent.append(r)
+    return current, recent
+
+
 def current_wallpaper():
-    cp = read_ini("~/.config/plasma-org.kde.plasma.desktop-appletsrc")
-    for sec in cp.sections():
-        if sec.endswith("[Wallpaper][org.kde.image][General]") and cp.has_option(sec, "Image"):
-            img = cp.get(sec, "Image")
-            path = QUrl(img).toLocalFile() if img.startswith("file:") else img
-            if os.path.isdir(path):
-                imgs = sorted(Path(path, "contents", "images").glob("*"), key=lambda f: f.stat().st_size, reverse=True)
-                path = str(imgs[0]) if imgs else path
-            return path
-    return None
+    return plasma_wallpapers()[0]
 
 
 class HomePage(Page):
@@ -1330,7 +1356,7 @@ class PersonalizationPage(CategoryPage):
         self.wall_list.setGridSize(QSize(190, 116))
         self.wall_list.setMovement(QListWidget.Static)
         self.wall_list.setResizeMode(QListWidget.Adjust)
-        self.wall_list.setFixedHeight(250)
+        self.wall_list.setFixedHeight(130)
         self.wall_list.itemClicked.connect(lambda it: self.set_wallpaper(it.data(Qt.UserRole)))
         browse = QPushButton(L("Fotos durchsuchen", "Browse photos"))
         browse.clicked.connect(self.browse_wallpaper)
@@ -1431,11 +1457,13 @@ class PersonalizationPage(CategoryPage):
                         paths.append(str(max(imgs, key=lambda f: f.stat().st_size)))
                 elif d.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     paths.append(str(d))
-        cur = current_wallpaper()
-        if cur and os.path.isfile(cur) and cur not in paths:
-            paths.insert(0, cur)
+        cur, recent = plasma_wallpapers()
+        for p in reversed([x for x in [cur, *recent] if x]):
+            if p in paths:
+                paths.remove(p)
+            paths.insert(0, p)
         self.wall_list.setVisible(bool(paths))
-        for p in paths[:40]:
+        for p in paths[:60]:
             r = QImageReader(p)
             sz = r.size()
             if sz.isValid():
@@ -1450,6 +1478,15 @@ class PersonalizationPage(CategoryPage):
             self.wall_list.addItem(it)
             if p == cur:
                 it.setSelected(True)
+        self._fit_walls()
+
+    def _fit_walls(self):
+        n = self.wall_list.count()
+        if not n:
+            return
+        per_row = max(1, (self.wall_list.viewport().width() or 760) // self.wall_list.gridSize().width())
+        rows = min(3, (n + per_row - 1) // per_row)
+        self.wall_list.setFixedHeight(rows * self.wall_list.gridSize().height() + 8)
 
     def browse_wallpaper(self):
         start = QStandardPaths.writableLocation(QStandardPaths.PicturesLocation)
@@ -1458,12 +1495,20 @@ class PersonalizationPage(CategoryPage):
         if f:
             self.set_wallpaper(f)
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "wall_list"):
+            self._fit_walls()
+
     def set_wallpaper(self, path):
         tool = which("plasma-apply-wallpaperimage")
         if not tool:
             QMessageBox.warning(self, WINDOW_TITLE, "plasma-apply-wallpaperimage " + L("nicht gefunden.", "not found."))
             return
         self.apply([tool, path])
+        for i in range(self.wall_list.count()):
+            it = self.wall_list.item(i)
+            it.setSelected(it.data(Qt.UserRole) == path)
 
 
 # ── Updates ───────────────────────────────────────────────────────────────────
