@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -634,28 +634,53 @@ def _resolve_wallpaper(value):
 
 def plasma_wallpapers():
     """(aktuelles Bild, zuletzt benutzte Bilder) aus der Plasma-Konfiguration.
-    Die Abschnitte heißen dort z. B. [Containments][1][Wallpaper][org.kde.image][General] – deshalb eigener Leser."""
+    Dort gibt es oft mehrere Desktops (alte Bildschirme, Aktivitäten) – genommen wird der Desktop auf
+    Bildschirm 0 mit Bild-Hintergrund; bei mehreren der neueste."""
     cfg = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
-    current, recent, section = None, [], ""
     try:
         lines = cfg.read_text(errors="replace").splitlines()
     except OSError:
         return None, []
+    conts, section = {}, ""
     for line in lines:
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
             section = line
             continue
-        if not section.endswith("[Wallpaper][org.kde.image][General]") or "=" not in line:
+        if "=" not in line:
             continue
+        m = re.match(r"^\[Containments\]\[(\d+)\](.*)$", section)
+        if not m:
+            continue
+        cid, rest = int(m.group(1)), m.group(2)
         key, value = line.split("=", 1)
-        if key == "Image" and current is None:
-            current = _resolve_wallpaper(value)
-        elif key == "usersWallpapers":
-            for v in value.split(","):
-                r = _resolve_wallpaper(v.strip())
-                if r and r not in recent:
-                    recent.append(r)
+        c = conts.setdefault(cid, {"recent": []})
+        if rest == "":
+            c[key] = value
+        elif rest == "[Wallpaper][org.kde.image][General]":
+            if key == "Image":
+                c["image"] = value
+            elif key == "usersWallpapers":
+                c["recent"] += [v.strip() for v in value.split(",") if v.strip()]
+    desktops = [(cid, c) for cid, c in conts.items() if c.get("formfactor", "0") in ("0", "") and "image" in c
+                and c.get("plugin", "").endswith(("desktop", "folder"))] or [(cid, c) for cid, c in conts.items() if "image" in c]
+    if not desktops:
+        return None, []
+
+    def rank(item):
+        cid, c = item
+        screen = c.get("lastScreen", "")
+        on_screen0 = screen == "0"
+        image_plugin = c.get("wallpaperplugin", "org.kde.image") == "org.kde.image"
+        return (image_plugin, on_screen0, screen not in ("", "-1"), cid)
+    desktops.sort(key=rank, reverse=True)
+    current = _resolve_wallpaper(desktops[0][1]["image"])
+    recent = []
+    for _cid, c in desktops:
+        for v in [c.get("image", "")] + c["recent"]:
+            r = _resolve_wallpaper(v)
+            if r and r != current and r not in recent:
+                recent.append(r)
     return current, recent
 
 
