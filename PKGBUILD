@@ -1,6 +1,6 @@
 # Maintainer: RembrandtZ4
 pkgname=neo-settings
-pkgver=1.0.0
+pkgver=1.0.2
 pkgrel=1
 pkgdesc="Windows 11 style settings app for KDE Plasma (Neo11 look)"
 arch=('any')
