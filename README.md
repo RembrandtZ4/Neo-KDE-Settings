@@ -5,13 +5,13 @@ A settings app for KDE Plasma that looks and works like the Windows 11 Settings 
 Written in Python with PySide6 (Qt 6). **German and English** – follows the system language.
 
 
-![Neo Settings](docs/screenshots/home.png)
+![Neo Settings](docs/screenshots/desktop.png)
 
 | | |
 |---|---|
 | ![System](docs/screenshots/system.png) | ![Bluetooth & devices](docs/screenshots/devices.png) |
 | ![Personalization](docs/screenshots/personalization.png) | ![Apps](docs/screenshots/apps.png) |
-| ![Updates](docs/screenshots/updates.png) | |
+| ![Updates](docs/screenshots/updates.png) | ![Home](docs/screenshots/home.png) |
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
