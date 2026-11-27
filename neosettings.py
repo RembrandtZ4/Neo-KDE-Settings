@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -1476,6 +1476,10 @@ class PersonalizationPage(CategoryPage):
             items = parse_theme_list(run([ct, "--list-themes"], 10)[1])
             self.add(self.combo_card("preferences-cursors", L("Mauszeiger", "Mouse pointer"), "", items, None,
                                      lambda t: self.apply([ct, t])))
+        # Taskleiste
+        self.add(h2(L("Taskleiste", "Taskbar")))
+        for w in taskbar_widgets(self):
+            self.add(w)
 
     def combo_card(self, icon, title, sub, items, current_id, apply):
         combo = QComboBox()
@@ -2200,6 +2204,289 @@ def power_expander():
     return e
 
 
+# ── Taskleiste (Plasma-Leiste + Neo11 Taskleiste) ─────────────────────────────
+
+NEO11_TASKBAR = "de.rembrandtz4.neo11taskbar"
+NEO11_TASKBAR_DEFAULTS = {
+    "alignment": 0, "iconSize": 24, "buttonSize": 40, "spacing": 4, "hoverRadius": 5, "hoverStrength": 8,
+    "indicatorStyle": 0, "indicatorAccent": False, "showThumbnails": True, "showToolTips": True,
+    "groupWindows": True, "minimizeActive": True, "middleClickAction": 0, "onlyCurrentDesktop": True,
+}
+# Die Leiste mit der Neo11 Taskleiste – sonst die untere – sonst die erste
+JS_PANEL = ('var P = panels().filter(function (p) { return p.widgets("%s").length > 0; })[0]'
+            ' || panels().filter(function (p) { return p.location == "bottom"; })[0] || panels()[0];' % NEO11_TASKBAR)
+
+
+def plasma_eval(js, timeout=10):
+    """Plasma-Skript in der laufenden Arbeitsfläche ausführen, Ausgabe von print() zurückgeben."""
+    code, out, _ = busctl("--json=short", "call", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
+                          "evaluateScript", "s", js, timeout=timeout)
+    if code != 0:
+        return None
+    try:
+        return json.loads(out)["data"][0]
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+def panel_state():
+    js = JS_PANEL + """
+if (!P) { print("{}"); } else {
+  var r = {height: P.height, floating: P.floating, hiding: P.hiding, opacity: P.opacity,
+           lengthMode: P.lengthMode, location: P.location, taskbar: null};
+  var w = P.widgets("%s")[0];
+  if (w) {
+    w.currentConfigGroup = ["General"];
+    var d = %s;
+    r.taskbar = {};
+    for (var k in d) { r.taskbar[k] = w.readConfig(k, d[k]); }
+  }
+  print(JSON.stringify(r));
+}""" % (NEO11_TASKBAR, json.dumps(NEO11_TASKBAR_DEFAULTS))
+    out = plasma_eval(js)
+    try:
+        return json.loads(out) if out else None
+    except ValueError:
+        return None
+
+
+def set_panel(prop, value):
+    plasma_eval(JS_PANEL + "if (P) { P.%s = %s; }" % (prop, json.dumps(value)))
+
+
+def set_taskbar(key, value):
+    plasma_eval(JS_PANEL + """
+if (P) { P.widgets("%s").forEach(function (w) {
+  w.currentConfigGroup = ["General"]; w.writeConfig("%s", %s); w.reloadConfig(); }); }""" % (NEO11_TASKBAR, key, json.dumps(value)))
+
+
+def restart_plasmashell():
+    """Plasma neu starten (so wie install-plasma.sh – auch wenn der Dienst sein Startlimit erreicht hat)."""
+    run(["systemctl", "--user", "reset-failed", "plasma-plasmashell.service"], 5)
+    run_detached(["setsid", "-f", "plasmashell", "--replace"])
+
+
+def clear_plasma_svg_cache():
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    for pattern in ("ksvg-elements*", "plasma_theme_*.kcache", "plasma-svgelements*"):
+        for p in cache.glob(pattern):
+            try:
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+            except OSError:
+                pass
+
+
+# Rahmenteile des Leistenhintergrunds, deren Deckkraft wir ändern
+PANEL_FRAME_IDS = {"center", "top", "bottom", "left", "right", "topleft", "topright", "bottomleft", "bottomright"}
+
+
+def panel_theme_files():
+    """Leistenhintergrund des aktiven Plasma-Stils – nur wenn er im eigenen Ordner liegt (dort dürfen wir schreiben)."""
+    name = kread("plasmarc", ["Theme"], "name", "default")
+    base = Path.home() / ".local/share/plasma/desktoptheme" / name
+    files = [base / sub / "panel-background.svgz" for sub in ("widgets", "translucent/widgets")]
+    files += [f.with_suffix(".svg") for f in files]
+    return name, [f for f in files if f.is_file()]
+
+
+def _read_svg(path):
+    import gzip
+    data = path.read_bytes()
+    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+
+
+def panel_opacity_percent():
+    """Aktuelle Deckkraft des Leistenhintergrunds in Prozent (aus dem Plasma-Stil gelesen)."""
+    _, files = panel_theme_files()
+    if not files:
+        return None
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(_read_svg(files[-1]))
+    except ET.ParseError:
+        return None
+    for g in root:
+        if g.get("id") == "center":
+            for child in g:
+                m = re.search(r"opacity:\s*([0-9.]+)", child.get("style") or "")
+                if m:
+                    return round(float(m.group(1)) * 100)
+            return 100
+    return None
+
+
+def set_panel_opacity_percent(pct):
+    """Deckkraft der Rahmenteile im Plasma-Stil setzen (Sicherung *.neo-orig wird einmalig angelegt)."""
+    import gzip
+    import io
+    import xml.etree.ElementTree as ET
+    _, files = panel_theme_files()
+    alpha = max(0.05, min(1.0, pct / 100))
+    for path in files:
+        backup = path.with_name(path.name + ".neo-orig")
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        raw = _read_svg(path)
+        for _, (prefix, uri) in ET.iterparse(io.BytesIO(raw), events=("start-ns",)):
+            ET.register_namespace(prefix, uri)
+        ET.register_namespace("", "http://www.w3.org/2000/svg")  # <svg> ohne Präfix – sonst liest Qt es nicht
+        root = ET.fromstring(raw)
+        for el in root:
+            eid = el.get("id") or ""
+            targets = list(el) if eid in PANEL_FRAME_IDS else ([el] if eid == "thick-center" else [])
+            for t in targets:
+                style = t.get("style") or ""
+                if "fill:none" in style.replace(" ", "") or t.get("fill") == "none":
+                    continue
+                if re.search(r"(^|;)\s*opacity:", style):
+                    style = re.sub(r"((?:^|;)\s*opacity:)\s*[0-9.]+", r"\g<1>%.2f" % alpha, style)
+                else:
+                    style = (style + ";" if style else "") + "opacity:%.2f" % alpha
+                t.set("style", style)
+        out = ET.tostring(root, xml_declaration=True, encoding="UTF-8")
+        path.write_bytes(gzip.compress(out) if path.suffix == ".svgz" else out)
+    clear_plasma_svg_cache()
+    return bool(files)
+
+
+def taskbar_widgets(page):
+    """Abschnitt „Taskleiste“ in Personalisierung: Leiste, Transparenz, Neo11 Taskleiste."""
+    out = []
+    st = panel_state()
+    if not st:
+        out.append(Card("preferences-desktop-panel|configure", L("Taskleiste", "Taskbar"),
+                        L("Die Plasma-Arbeitsfläche ist gerade nicht erreichbar.", "The Plasma desktop can't be reached right now.")))
+        return out
+
+    # 1) Leiste
+    e = Expander("preferences-desktop-panel|configure", L("Taskleistenverhalten", "Taskbar behaviors"),
+                 L("Höhe, Position, automatisch ausblenden", "Height, position, auto-hide"))
+    e.add_row(L("Höhe", "Height"),
+              slider(28, 72, int(st.get("height") or 44), lambda v: set_panel("height", v), fmt=lambda v: f"{v} px", delay=300),
+              L("Windows 11: 48 px", "Windows 11: 48 px"))
+    e.add_row(L("Position am Bildschirm", "Position on screen"),
+              combo([("bottom", L("Unten", "Bottom")), ("top", L("Oben", "Top")),
+                     ("left", L("Links", "Left")), ("right", L("Rechts", "Right"))],
+                    st.get("location") or "bottom", lambda v: set_panel("location", v)))
+    e.add_row(L("Taskleiste automatisch ausblenden", "Automatically hide the taskbar"),
+              combo([("none", L("Nie", "Never")), ("autohide", L("Immer", "Always")),
+                     ("dodgewindows", L("Wenn Fenster sie verdecken", "When windows cover it")),
+                     ("windowsgobelow", L("Fenster dürfen darüber liegen", "Windows can cover it"))],
+                    st.get("hiding") or "none", lambda v: set_panel("hiding", v)))
+    e.add_row(L("Schwebend", "Floating"), toggle(bool(st.get("floating")), lambda on: set_panel("floating", on)),
+              L("Mit Abstand zum Bildschirmrand und runden Ecken", "With a gap to the screen edge and rounded corners"))
+    e.add_row(L("Breite", "Width"),
+              combo([("fill", L("Ganze Bildschirmbreite", "Full width")), ("fit", L("An Inhalt anpassen", "Fit content"))],
+                    st.get("lengthMode") if st.get("lengthMode") in ("fill", "fit") else "fill",
+                    lambda v: set_panel("lengthMode", v)))
+    out.append(e)
+
+    # 2) Transparenz
+    t = Expander("preferences-desktop-effects|preferences-desktop-theme", L("Transparenz", "Transparency"),
+                 L("Wie durchsichtig die Taskleiste ist", "How see-through the taskbar is"))
+    t.add_row(L("Modus", "Mode"),
+              combo([("adaptive", L("Automatisch – deckend, wenn ein Fenster maximiert ist", "Adaptive – opaque when a window is maximized")),
+                     ("translucent", L("Immer durchsichtig", "Always translucent")),
+                     ("opaque", L("Immer deckend", "Always opaque"))],
+                    st.get("opacity") or "adaptive", lambda v: set_panel("opacity", v)))
+    theme, files = panel_theme_files()
+    cur = panel_opacity_percent()
+    if files and cur is not None:
+        row = slider(10, 100, 100 - cur, lambda v: None, fmt=lambda v: f"{v} %", width=200)
+        apply_btn = QPushButton(L("Übernehmen", "Apply"))
+
+        def apply_alpha():
+            set_panel_opacity_percent(100 - row.slider.value())
+            if st.get("opacity") == "opaque":
+                set_panel("opacity", "translucent")
+            restart_plasmashell()
+        apply_btn.clicked.connect(apply_alpha)
+        row.addWidget(apply_btn)
+        # Werkseinstellung des Stils wiederherstellen
+        if any(f.with_name(f.name + ".neo-orig").exists() for f in files):
+            reset_btn = QPushButton(L("Zurücksetzen", "Reset"))
+
+            def reset_alpha():
+                for f in files:
+                    b = f.with_name(f.name + ".neo-orig")
+                    if b.exists():
+                        shutil.copy2(b, f)
+                clear_plasma_svg_cache()
+                restart_plasmashell()
+            reset_btn.clicked.connect(reset_alpha)
+            row.addWidget(reset_btn)
+        t.add_row(L("Durchsichtigkeit", "Transparency level"), row,
+                  L(f"Ändert den Plasma-Stil „{theme}“. Beim Übernehmen lädt die Taskleiste kurz neu.",
+                    f"Changes the Plasma style “{theme}”. The taskbar reloads briefly when applied."))
+    else:
+        t.add_row(L("Durchsichtigkeit", "Transparency level"), None,
+                  L(f"Nur mit einem Plasma-Stil aus deinem Benutzerordner möglich (z. B. Neo11) – aktiv ist „{theme}“.",
+                    f"Only possible with a Plasma style in your home folder (e.g. Neo11) – active is “{theme}”."))
+    blur = kbool("kwinrc", ["Plugins"], "blurEnabled", True)
+
+    def set_blur(on):
+        kwrite("kwinrc", ["Plugins"], "blurEnabled", on)
+        kwin_effect("blur", on)
+    t.add_row(L("Unschärfe dahinter (Acryl-Effekt)", "Blur behind (acrylic effect)"), toggle(blur, set_blur),
+              L("Der Hintergrund schimmert verschwommen durch – wie bei Windows 11",
+                "The background shows through blurred – like Windows 11"))
+    out.append(t)
+
+    # 3) Neo11 Taskleiste
+    tb = st.get("taskbar")
+    if tb is None:
+        gh = QPushButton(L("Auf GitHub ansehen", "View on GitHub"))
+        gh.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/RembrandtZ4/Neo11-Taskbar")))
+        out.append(Card("neo11taskbar|preferences-desktop-panel", L("Neo11 Taskleiste", "Neo11 Taskbar"),
+                        L("Nicht in der Leiste – damit lassen sich Symbolgröße und Abstände frei einstellen",
+                          "Not in the panel – it lets you freely set icon size and spacing"), gh))
+        return out
+
+    def g(k):
+        v = tb.get(k, NEO11_TASKBAR_DEFAULTS[k])
+        if isinstance(NEO11_TASKBAR_DEFAULTS[k], bool):
+            return v if isinstance(v, bool) else str(v).lower() in ("true", "1")
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return NEO11_TASKBAR_DEFAULTS[k]
+
+    n = Expander("neo11taskbar|preferences-desktop-panel", L("Neo11 Taskleiste", "Neo11 Taskbar"),
+                 L("Symbole, Abstände, Anzeige der laufenden Apps", "Icons, spacing, running apps"), expanded=True)
+    n.add_row(L("Taskleistenausrichtung", "Taskbar alignment"),
+              combo([(0, L("Links", "Left")), (1, L("Zentriert", "Center"))], g("alignment"),
+                    lambda v: set_taskbar("alignment", v)))
+    n.add_row(L("Symbolgröße", "Icon size"),
+              slider(16, 48, g("iconSize"), lambda v: set_taskbar("iconSize", v), fmt=lambda v: f"{v} px", delay=250),
+              L("Windows 11: 24 px", "Windows 11: 24 px"))
+    n.add_row(L("Knopfgröße", "Button size"),
+              slider(24, 64, g("buttonSize"), lambda v: set_taskbar("buttonSize", v), fmt=lambda v: f"{v} px", delay=250),
+              L("Das Feld, das beim Drüberfahren aufleuchtet – nie größer als die Leiste",
+                "The area that lights up on hover – never larger than the panel"))
+    n.add_row(L("Abstand zwischen den Symbolen", "Spacing between icons"),
+              slider(0, 16, g("spacing"), lambda v: set_taskbar("spacing", v), fmt=lambda v: f"{v} px", delay=250))
+    n.add_row(L("Eckenrundung", "Corner radius"),
+              slider(0, 12, g("hoverRadius"), lambda v: set_taskbar("hoverRadius", v), fmt=lambda v: f"{v} px", delay=250))
+    n.add_row(L("Markierung laufender Apps", "Running app indicator"),
+              combo([(0, L("Strich (wie Windows 11)", "Line (like Windows 11)")), (1, L("Punkt", "Dot")),
+                     (2, L("Keine", "None"))], g("indicatorStyle"), lambda v: set_taskbar("indicatorStyle", v)))
+    n.add_row(L("Markierung in Akzentfarbe", "Indicator in accent color"),
+              toggle(g("indicatorAccent"), lambda on: set_taskbar("indicatorAccent", on)))
+    n.add_row(L("Fenster derselben App zusammenfassen", "Combine windows of the same app"),
+              toggle(g("groupWindows"), lambda on: set_taskbar("groupWindows", on)))
+    n.add_row(L("Fenstervorschau beim Drüberfahren", "Window preview on hover"),
+              toggle(g("showThumbnails"), lambda on: set_taskbar("showThumbnails", on)))
+    n.add_row(L("Aktives Fenster per Klick minimieren", "Minimize the active window on click"),
+              toggle(g("minimizeActive"), lambda on: set_taskbar("minimizeActive", on)))
+    n.add_row(L("Mittlere Maustaste", "Middle mouse button"),
+              combo([(0, L("Neues Fenster öffnen", "Open new window")), (1, L("Fenster schließen", "Close window")),
+                     (2, L("Nichts tun", "Do nothing"))], g("middleClickAction"), lambda v: set_taskbar("middleClickAction", v)))
+    n.add_row(L("Nur Fenster der aktuellen Arbeitsfläche", "Only windows on the current desktop"),
+              toggle(g("onlyCurrentDesktop"), lambda on: set_taskbar("onlyCurrentDesktop", on)))
+    out.append(n)
+    return out
+
+
 # ── Apps: Standard-Apps und Autostart ─────────────────────────────────────────
 
 APP_DIRS = None
@@ -2588,6 +2875,7 @@ def NATIVE_INDEX():
         (L("Hintergrundbild", "Background"), "personalization", "hintergrund wallpaper bild desktop"),
         (L("Akzentfarbe", "Accent color"), "personalization", "akzent farbe accent color hell dunkel dark light"),
         (L("Symbole und Mauszeiger", "Icons & cursor"), "personalization", "symbole icons mauszeiger cursor design theme"),
+        (L("Taskleiste", "Taskbar"), "personalization", "taskleiste taskbar leiste panel höhe transparenz durchsichtig symbolgröße ausrichtung zentriert ausblenden"),
         ("Updates", "update", "update aktualisieren pacman paru aur upgrade"),
         (L("Nachtlicht", "Night light"), "system", "nachtlicht night light blaulicht farbtemperatur"),
         (L("Benachrichtigungen / Nicht stören", "Notifications / Do not disturb"), "system", "benachrichtigung nicht stören notification dnd"),
