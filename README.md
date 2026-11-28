@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6). **German and English** – follows the sy
   - **Bluetooth** – on/off, paired devices with battery level, connect/disconnect/remove, add device
   - **Network** – Ethernet/Wi-Fi status with IP, Wi-Fi on/off, available networks and connect, VPN/WireGuard toggles
   - **Personalization** – wallpaper gallery and browse, color scheme, accent color, global theme, Plasma style, icons, cursors
+  - **Neo11 icons** (new in 1.2.1) – colored or silver style, look of file types, music/video in NeoNote style, icon size – for [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons)
   - **Taskbar** (new in 1.2) – height, position, auto-hide, floating, width; transparency mode, transparency level in % (for Plasma styles in your home folder such as Neo11), blur behind; all settings of the [Neo11 Taskbar](https://github.com/RembrandtZ4/Neo11-Taskbar): alignment (left/center), icon size, button size, spacing, indicator …
   - **Updates** – like Windows Update: check repositories (checkupdates) and AUR (paru/yay), important updates highlighted, install all in a terminal, update history
   - **Gaming** – graphics card and driver, NVIDIA settings, Steam
@@ -59,6 +60,7 @@ Eine Einstellungs-App für KDE Plasma, die aussieht und sich bedient wie die Ein
   - **Bluetooth** – ein/aus, gekoppelte Geräte mit Akkustand, verbinden/trennen/entfernen, Gerät hinzufügen
   - **Netzwerk** – Ethernet/WLAN mit IP, WLAN ein/aus, verfügbare Netzwerke verbinden, VPN/WireGuard-Schalter
   - **Personalisierung** – Hintergrundbilder, Farbschema, Akzentfarbe, Globales Design, Plasma-Stil, Symbole, Mauszeiger
+  - **Neo11-Symbole** (neu in 1.2.1) – farbiger oder silberner Stil, Aussehen der Dateitypen, Musik/Video im NeoNote-Stil, Symbolgröße – für [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons)
   - **Taskleiste** (neu in 1.2) – Höhe, Position, automatisch ausblenden, schwebend, Breite; Transparenzmodus, Durchsichtigkeit in % (für Plasma-Stile im Benutzerordner wie Neo11), Unschärfe dahinter; alle Einstellungen der [Neo11 Taskleiste](https://github.com/RembrandtZ4/Neo11-Taskbar): Ausrichtung (links/zentriert), Symbolgröße, Knopfgröße, Abstand, Markierung …
   - **Updates** – wie Windows Update: Paketquellen (checkupdates) und AUR (paru/yay) prüfen, wichtige Updates hervorgehoben, alles im Terminal installieren, Updateverlauf
   - **Gaming** – Grafikkarte und Treiber, NVIDIA-Einstellungen, Steam

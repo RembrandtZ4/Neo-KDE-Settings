@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QObject, QRectF, QSettings, QSize, QStorageInfo, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QLocale, QObject, QProcess, QRectF, QSettings, QSize, QStorageInfo, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImageReader, QPainter,
                            QPainterPath, QPalette, QPixmap)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 APP_ID = "neosettings"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 GERMAN = QLocale.system().language() == QLocale.German or os.environ.get("LANG", "").startswith("de")
 
 
@@ -1477,6 +1477,8 @@ class PersonalizationPage(CategoryPage):
             self.add(self.combo_card("preferences-cursors", L("Mauszeiger", "Mouse pointer"), "", items, None,
                                      lambda t: self.apply([ct, t])))
         # Taskleiste
+        for w in neo11_icons_widgets():
+            self.add(w)
         self.add(h2(L("Taskleiste", "Taskbar")))
         for w in taskbar_widgets(self):
             self.add(w)
@@ -2204,6 +2206,85 @@ def power_expander():
     return e
 
 
+# ── Neo11-Symbole (Varianten des Icon-Themes) ────────────────────────────────
+
+NEO11_ICONS_CONF = Path.home() / ".config/neo11-icons.conf"
+NEO11_ICONS_APPLY = Path.home() / ".local/share/neo11-icons/tools/apply.sh"
+NEO11_ICONS_DEFAULTS = {"STIL": "farbe", "SEITE": "farbig", "MEDIEN": "neonote", "GROESSE": "90"}
+
+
+def neo11_icons_conf():
+    conf = dict(NEO11_ICONS_DEFAULTS)
+    try:
+        for line in NEO11_ICONS_CONF.read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                conf[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return conf
+
+
+def neo11_icons_widgets():
+    """Expander „Neo11-Symbole“: Farbe/Silber, Dateitypen, Musik/Video, Größe."""
+    if not NEO11_ICONS_APPLY.exists():
+        gh = QPushButton(L("Auf GitHub ansehen", "View on GitHub"))
+        gh.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/RembrandtZ4/Neo11-Icons")))
+        return [Card("preferences-desktop-icons|preferences-desktop-theme", L("Neo11-Symbole", "Neo11 icons"),
+                     L("Nicht installiert oder zu alt – im Ordner Neo11-Icons einmal ./install.sh ausführen",
+                       "Not installed or too old – run ./install.sh once in the Neo11-Icons folder"), gh)]
+    conf = neo11_icons_conf()
+    status = QLabel("")
+    status.setObjectName("sub")
+    proc = {"p": None}
+
+    def save_and_apply(key, value):
+        conf[key] = str(value)
+        try:
+            NEO11_ICONS_CONF.parent.mkdir(parents=True, exist_ok=True)
+            NEO11_ICONS_CONF.write_text("".join(f"{k}={conf[k]}\n" for k in ("STIL", "SEITE", "MEDIEN", "GROESSE")))
+        except OSError:
+            return
+        status.setText(L("Wird angewendet …", "Applying …"))
+        p = QProcess()
+        p.finished.connect(lambda *_: status.setText(
+            L("Fertig – geöffnete Programme zeigen die neuen Symbole nach einem Neustart.",
+              "Done – open apps show the new icons after a restart.")))
+        p.start("bash", [str(NEO11_ICONS_APPLY)])
+        proc["p"] = p   # Referenz halten, solange der Vorgang läuft
+
+    active = kread("kdeglobals", ["Icons"], "Theme", "") == "Neo11-Silber"
+    e = Expander("preferences-desktop-icons|preferences-desktop-theme", L("Neo11-Symbole", "Neo11 icons"),
+                 L("Farbige oder silberne Ordner und Dateitypen, Musik und Video im NeoNote-Stil",
+                   "Colored or silver folders and file types, music and video in NeoNote style"))
+    e.add_row(L("Stil", "Style"),
+              combo([("farbe", L("Farbig – Ordner gelb, Dateitypen bunt, Programme silbern", "Colored – yellow folders, colorful file types, silver apps")),
+                     ("silber", L("Alles silbern", "Everything silver"))],
+                    conf["STIL"], lambda v: save_and_apply("STIL", v)))
+    e.add_row(L("Dateitypen", "File types"),
+              combo([("farbig", L("Farbiges Blatt mit weißem Motiv", "Colored sheet with white emblem")),
+                     ("gross", L("Silbernes Blatt, großes farbiges Motiv", "Silver sheet, large colored emblem")),
+                     ("klein", L("Silbernes Blatt, kleines Motiv", "Silver sheet, small emblem"))],
+                    conf["SEITE"], lambda v: save_and_apply("SEITE", v)),
+              L("Gilt nur beim farbigen Stil", "Only with the colored style"))
+    e.add_row(L("Musik und Video", "Music and video"),
+              combo([("neonote", L("Wie NeoNote – Neon-Note mit Formatkürzel (MP3, MKV …)", "Like NeoNote – neon note with format label (MP3, MKV …)")),
+                     ("normal", L("Wie die anderen Dateitypen", "Like the other file types"))],
+                    conf["MEDIEN"], lambda v: save_and_apply("MEDIEN", v)),
+              L("Gilt nur beim farbigen Stil", "Only with the colored style"))
+    try:
+        size = int(conf["GROESSE"])
+    except ValueError:
+        size = 90
+    e.add_row(L("Symbolgröße", "Icon size"),
+              slider(60, 100, size, lambda v: save_and_apply("GROESSE", v), fmt=lambda v: f"{v} %", delay=800),
+              L("Wie viel der Fläche die Motive füllen", "How much of the area the glyphs fill"))
+    e.add_row(L("Status", "Status"), status,
+              "" if active else L("Hinweis: Das Symbol-Design „Neo11 Silber“ ist gerade nicht aktiv (Farben & Design ▸ Symbole).",
+                                    "Note: the icon theme “Neo11 Silber” is not active right now (Colors & Themes ▸ Icons)."))
+    return [e]
+
+
 # ── Taskleiste (Plasma-Leiste + Neo11 Taskleiste) ─────────────────────────────
 
 NEO11_TASKBAR = "de.rembrandtz4.neo11taskbar"
@@ -2875,6 +2956,7 @@ def NATIVE_INDEX():
         (L("Hintergrundbild", "Background"), "personalization", "hintergrund wallpaper bild desktop"),
         (L("Akzentfarbe", "Accent color"), "personalization", "akzent farbe accent color hell dunkel dark light"),
         (L("Symbole und Mauszeiger", "Icons & cursor"), "personalization", "symbole icons mauszeiger cursor design theme"),
+        (L("Neo11-Symbole", "Neo11 icons"), "personalization", "symbole icons neo11 silber farbig ordner dateitypen neonote musik video"),
         (L("Taskleiste", "Taskbar"), "personalization", "taskleiste taskbar leiste panel höhe transparenz durchsichtig symbolgröße ausrichtung zentriert ausblenden"),
         ("Updates", "update", "update aktualisieren pacman paru aur upgrade"),
         (L("Nachtlicht", "Night light"), "system", "nachtlicht night light blaulicht farbtemperatur"),
